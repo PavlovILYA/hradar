@@ -1,5 +1,64 @@
 # hradar — Development status / session handoff
 
+## Telegram Bot mobile 0.13.0 — 2026-12-01
+
+Branch `feat/telegram-bot-ui-0.13`, isolated worktree `hradar-bot-ui`, from fetched
+master `578cfef` with PR21 verified merged 2026-12-01T12:03:47Z. Version **0.13.0** once,
+root appVersion + version.py sync/check. SQLite remains **14**, native/dependencies
+unchanged. One new Draft PR targets master; no changes to PR21's branch.
+
+VERIFIED:
+- Saved enabled/GetMe owner startup path exists; missing start call NOT established.
+  Java HTTP causes were collapsed to code0. Safe enum diagnostics now preserve
+  operation/category/retry; getMe-only saved probe does not poll/send or claim healthy
+  polling. Token-free curl and equivalent Java21 root probes both HTTP302; this is
+  NOT proof of a real authenticated Bot API request.
+- Modern local matches previously never entered bot_outbox. They now enqueue atomically
+  with match/cursor for explicitly consented owner sources/delivery and /start opt-in.
+  Legacy owner delivery follows the same consent; pre-consent old pending notifications
+  pause without blocking menu replies. Guest public permissions remain separate.
+- BotMenuService uses shared BotMobileData/application services, source-scoped unified
+  inbox/read, selected Telegram/archive search, bookmarks and saved-search tracking.
+  One versioned menu/message, idempotent callbacks, explicit input, bounded async work
+  with cancel, safe edit fallback. No document/project aggregate export or MCP expansion.
+- Independent review found cached-publication export after source revocation: runtime
+  RED2/2 reproduced it, then fixed prior-state access check, cache reset, card/list
+  reauthorization and guest delivery source binding. Three regression cases added;
+  review of fix reports no unresolved critical issue.
+- Repeated-close failure regression reproduced: a second close could falsely acknowledge
+  an unfinished worker. Every close now waits/throws safely, transport shutdown retries,
+  and failed teardown cannot launch a replacement or report running. Reviewed separately.
+- Paused local-scope regression reproduced despite active/subscribed template flags.
+  Menu now derives effective/partial state from local subscriptions; shared workflow
+  resumes scopes without resetting unchanged checkpoints/generations.
+- Backend build + stageDesktop + desktopMenuSmoke: exit0, **331 tests**, no
+  failures/errors/skips; real SystemTray + stalled health/browser exit checks passed.
+  Frontend production build passed; full offline Playwright **105/105**; final
+  Bot UI regression **3/3** after scope-title rendering; Python **32/32**.
+  version.py check, bundled-frontend equality and tracked secret scan passed.
+- Local Intel DMG/ZIP build + mounted validation: exit0, 185 matching files,
+  real packaged JVM/JNI/parser, production UI, Host/Origin/cookie/CSRF denial, fake
+  A→B→A isolation, restart persistence, future-schema refusal and graceful shutdown.
+  Package code SHA `2057623b510e0ee5ffde06747ba78c42304a2596`; later commit docs only.
+  Generated artifacts retained locally; unsigned/ad-hoc, not published/notarized.
+- Final source code `2057623b510e0ee5ffde06747ba78c42304a2596` launched with existing
+  ~/.hradar via one JVM PID4213 at http://127.0.0.1:1709; health HTTP200. No real
+  bot token inspection, external test send, session/data deletion or migration.
+
+NOT VERIFIED:
+- Specific earlier real-Mac Bot connectivity failure, real /start/menu/callbacks,
+  actual notification delivery, sleep/wake and two real profiles/bots. The locally
+  active profile has no configured bot; no real token was read or test message sent.
+- Hosted Fast CI, Intel/ARM64 jobs and new hosted artifacts. Latest owner instruction:
+  **create PR, then finish without checking/waiting pipelines**. Local Intel is not ARM64.
+
+NEXT ACTION:
+- Owner checks new-head CI/artifacts and follows TELEGRAM_BOT_MOBILE.md manual guide.
+  Experimental limits: no Bot project board/documents/Mini App/AI; guest shared
+  mutations denied; menus may reset after restart/access change; external Bot API
+  delivery can repeat after ambiguous ack/crash despite logical event deduplication.
+  Original workspace/secrets/untracked hradar_stop.py preserved; no merge/Release/tag.
+
 ## PR21 CI fix — 2026-11-25
 
 Same `feat/telegram-profiles-0.12` / Draft PR21, starting at verified head204f49f.

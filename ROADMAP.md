@@ -6,6 +6,13 @@
 
 Build a local-first recruiting workspace centered on **explicitly permitted Telegram sources**, with searchable publications, deterministic monitoring, actionable saved results and, later, a bot/mobile control surface and carefully permissioned AI tools. The primary value is **relevant, reviewable recruitment leads**, not the volume of scraped messages.
 
+## 0.13 — Telegram Bot mobile
+
+Restore observable polling/delivery, one versioned inline menu, scoped owner unified
+inbox/search/bookmarks/tracking, explicit local-message notifications, shared services.
+No Bot document export or full project board; physical bot/sleep/two-profile checks
+remain manual. Evidence and limits: DEV_STATUS and TELEGRAM_BOT_MOBILE.md.
+
 ## 0.12 — isolated Telegram profiles
 
 One active account, shared API settings, per-profile sessions/SQLite/documents/Bot,

@@ -1,3 +1,7 @@
+> **0.13: текущий интерфейс и ручная приёмка — [Telegram Bot mobile](TELEGRAM_BOT_MOBILE.md).**
+> Основное взаимодействие теперь через /start и inline-кнопки. Ниже сохранены
+> исторические детали slash-адаптера и хранения; они не описывают новые owner-scopes.
+
 > **0.12 profiles:** settings, grants, invitations and outbox belong to the active
 > UUID profile. Polling starts only after verified GetMe ownership and stops before
 > switching/logout. Global Bot Token environment values are not inherited by new

@@ -315,3 +315,16 @@ or workers/Bot/MCP. A switch closes the full graph and awaits TDLib Closed befor
 constructing the next; logout uses LogOut explicitly. Global and per-session leases,
 rotated runtime generations and React full reload prevent cross-profile reuse.
 See [profile storage, failure behavior and manual checks](docs/TELEGRAM_PROFILES.md).
+
+### 0.13 Bot mobile and scoped delivery
+
+BotMenuService is a presentation state machine; BotMobileData validates bot actor/role
+and explicit owner source scopes before using NotificationService, SourceReadService,
+OwnerWorkflowService/SubscriptionService and owner bookmarks. The desktop and Bot share
+one OwnerWorkflowService instance and its activation/rate gate. Guests keep public
+legacy data only; documents/MCP/project aggregates are not widened. Profile-local
+bot configuration stores consent, defaults absent; SQLite remains14. Local matches
+and consented owner outbox events commit atomically, independent of browser popup.
+Menu versions/message IDs use existing bot_workspace; background actions are children
+of the current BotService scope. Gateway diagnostics retain safe enums only. See
+[mobile workflow and limitations](docs/TELEGRAM_BOT_MOBILE.md).
