@@ -33,7 +33,10 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
     internal suspend fun prepare(bot:Long,user:Long,raw:String?,callback:BotCallback?):MenuTransition? {
         val old=repo.workspace(bot,user,now())
         val scopes=data.sources(bot,user).map { it.key }.toSet()
-        var state=old?.takeIf { it.kind=="menu" } ?: BotWorkspace(nonce(),"menu",step="home",menuMessageId=old?.menuMessageId)
+        // A scope/role change invalidates both callbacks and every cached publication.
+        val reusable = old?.kind=="menu" && repo.botMenuCurrent(bot,user,old.nonce,now())
+        var state=old?.takeIf { reusable } ?: BotWorkspace(nonce(),"menu",step="home",
+            menuMessageId=old?.menuMessageId ?: repo.botMenuMessageId(bot,user))
         var action=""
         var argument=""
         if(callback!=null) {
@@ -45,7 +48,7 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
                 action=if(parts.getOrNull(1)=="home") "home" else "notice"
                 argument=parts.drop(1).joinToString(":")
             } else {
-                if(parts.size !in 3..4 || parts[0]!="m" || old?.kind!="menu" || parts[1]!=old.nonce ||
+                if(parts.size !in 3..4 || parts[0]!="m" || !reusable || old==null || parts[1]!=old.nonce ||
                     old.menuMessageId==null || callback.messageId!=old.menuMessageId) return ignored(old,scopes)
                 action=parts[2]; argument=parts.getOrNull(3).orEmpty()
             }
@@ -63,7 +66,7 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
             if(command=="/find") argument=raw.substringAfter(' ',"").trim()
         } else if(raw!=null) {
             if(old?.kind!="menu") return null
-            if(state.step!="query") return ignored(old,scopes)
+            if(state.step!="query") return finish(old,state,scopes,"Выберите действие кнопками меню. Для поиска сначала нажмите «Поиск».",nav())
             if(raw.trim().length !in 1..256) return finish(old,state,scopes,"Введите слово или фразу: от 1 до 256 символов.",listOf(listOf(button("Отмена","home"))))
             state=state.copy(query=raw.trim(),step="mode",pages=0,cursor="",messages=emptyList())
             action="mode"
@@ -120,23 +123,23 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
                 "source" -> {
                     require(state.step=="sources")
                     val key=state.menuRefs.getOrNull(argument.toIntOrNull() ?: -1) ?: return ignored(old,scopes)
-                    return finish(old,state.copy(step="working",selectedKey=key,pages=0,cursor=""),scopes,"Ищем в выбранной области…",listOf(listOf(button("Отмена","home"))),source=key.takeIf { data.isOwner(bot,user) },work="search")
+                    return finish(old,state.copy(step="working",selectedKey=key,pages=0,cursor=""),scopes,"Ищем в выбранной области…",listOf(listOf(button("Отмена","home"))),source=key,work="search")
                 }
                 "more" -> {
                     require(state.step=="results" && state.cursor.isNotEmpty() && state.pages<5)
-                    return finish(old,state.copy(step="working"),scopes,"Продолжаем поиск…",listOf(listOf(button("Отмена","home"))),source=state.selectedKey?.takeIf { data.isOwner(bot,user) },work="search")
+                    return finish(old,state.copy(step="working"),scopes,"Продолжаем поиск…",listOf(listOf(button("Отмена","home"))),source=state.selectedKey,work="search")
                 }
                 "retry" -> {
                     require(state.selectedKey!=null)
                     if (state.retryAt>now()) return finish(old,state,scopes,"Повторите через ${(state.retryAt-now()+999)/1000} сек.",listOf(listOf(button("Повторить","retry")))+nav())
-                    return finish(old,state.copy(step="working"),scopes,"Повторяем поиск…",listOf(listOf(button("Отмена","home"))),source=state.selectedKey?.takeIf { data.isOwner(bot,user) },work="search")
+                    return finish(old,state.copy(step="working"),scopes,"Повторяем поиск…",listOf(listOf(button("Отмена","home"))),source=state.selectedKey,work="search")
                 }
                 "result" -> {
                     val index=argument.toIntOrNull() ?: -1; require(state.step=="results" && index in state.messages.indices)
                     return card(bot,user,old,state.copy(step="result",index=index),scopes)
                 }
                 "saveCard" -> { require(state.step in setOf("result","savedCard")); return card(bot,user,old,state,scopes,true) }
-                "results" -> return results(old,state.copy(step="results"),scopes)
+                "results" -> return results(bot,user,old,state.copy(step="results"),scopes)
                 "nextPage","previousPage" -> {
                     require(state.step in setOf("matches","saved"))
                     if(action=="nextPage") { require(state.menuNext.isNotEmpty() && state.menuBack.size<100);state=state.copy(menuBack=state.menuBack+state.cursor,cursor=state.menuNext) }
@@ -174,7 +177,7 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
         val item=data.match(bot,user,s.name) ?: return finish(old,s,scopes,"Совпадение больше недоступно.",nav("matches"))
         val read=operation=="read" && data.isOwner(bot,user);val save=operation=="save"
         val rows=buildList { if(data.isOwner(bot,user) && !item.read && !read)add(button("Отметить прочитанным","read"));if(!save)add(button("Сохранить","saveMatch")) }
-        return finish(old,s,scopes,text(item.message)+(if(read || item.read) "\n\nПрочитано" else "")+(if(save) "\nСохранено" else ""),listOf(rows).filter { it.isNotEmpty() }+original(item.message)+nav("matches"),item.message.sourceKey.takeIf { data.isOwner(bot,user) },item.id.takeIf { read },item.message.takeIf { save })
+        return finish(old,s,scopes,text(item.message)+(if(read || item.read) "\n\nПрочитано" else "")+(if(save) "\nСохранено" else ""),listOf(rows).filter { it.isNotEmpty() }+original(item.message)+nav("matches"),item.message.sourceKey,item.id.takeIf { read },item.message.takeIf { save })
     }
     private fun saved(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>):MenuTransition {
         val p=data.saved(bot,user,s.cursor.toLongOrNull() ?: Long.MAX_VALUE);val n=s.copy(messages=p.items.map { it.message },menuNext=p.nextCursor?.toString().orEmpty())
@@ -182,7 +185,8 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
     }
     private fun card(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>,save:Boolean=false):MenuTransition {
         val m=s.messages.getOrNull(s.index) ?: return ignored(old,scopes)
-        return finish(old,s,scopes,text(m)+(if(save) "\n\nСохранено" else ""),(if(!save && s.step!="savedCard") listOf(listOf(button("Сохранить","saveCard"))) else emptyList())+original(m)+nav(if(s.step=="savedCard") "saved" else "results"),m.sourceKey.takeIf { data.isOwner(bot,user) },saved=m.takeIf { save })
+        require(data.canView(bot,user,m)) { "Публикация недоступна" }
+        return finish(old,s,scopes,text(m)+(if(save) "\n\nСохранено" else ""),(if(!save && s.step!="savedCard") listOf(listOf(button("Сохранить","saveCard"))) else emptyList())+original(m)+nav(if(s.step=="savedCard") "saved" else "results"),m.sourceKey,saved=m.takeIf { save })
     }
     private fun templates(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>):MenuTransition {
         val all=data.templates(bot,user);val p=all.drop(s.menuPage*8).take(8)
@@ -192,7 +196,10 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
         val t=data.templates(bot,user).firstOrNull { it.id==s.name } ?: return ignored(old,scopes)
         return finish(old,s.copy(step="template"),scopes,"${t.name.take(100)}\nЗапрос: ${t.telegramQuery.take(300)}\nAND: ${t.required.joinToString(", ").take(250).ifBlank { "—" }}\nOR: ${t.any.joinToString(", ").take(250).ifBlank { "—" }}\nNOT: ${t.excluded.joinToString(", ").take(250).ifBlank { "—" }}\nОтслеживание: ${if(t.active && t.subscribed) "включено" else "остановлено"}",(if(data.isOwner(bot,user)) listOf(listOf(button(if(t.active && t.subscribed) "Остановить отслеживание" else "Следить за новыми","tracking"))) else emptyList())+nav("templates"))
     }
-    private fun results(old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>)=finish(old,s,scopes,"${if(s.mode=="archive") "Локальный архив" else "Сообщения Telegram"} · «${s.query}»\nНайдено на странице: ${s.messages.size}\n${s.notice.orEmpty()}",s.messages.mapIndexed { i,m -> listOf(button("${m.title.take(25)} · ${m.text?.take(30).orEmpty()}","result:$i")) }+(if(s.cursor.isNotEmpty() && s.pages<5) listOf(listOf(button("Продолжить поиск","more"))) else emptyList())+nav("search"))
+    private fun results(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>):MenuTransition {
+        require(s.messages.all { data.canView(bot,user,it) }) { "Доступ к публикациям изменился" }
+        return finish(old,s,scopes,"${if(s.mode=="archive") "Локальный архив" else "Сообщения Telegram"} · «${s.query}»\nНайдено на странице: ${s.messages.size}\n${s.notice.orEmpty()}",s.messages.mapIndexed { i,m -> listOf(button("${m.title.take(25)} · ${m.text?.take(30).orEmpty()}","result:$i")) }+(if(s.cursor.isNotEmpty() && s.pages<5) listOf(listOf(button("Продолжить поиск","more"))) else emptyList())+nav("search"))
+    }
     internal fun apply(bot:Long,user:Long,t:MenuTransition,completion:Boolean=false):BotPayload? {
         if(t.payload==null) return null
         val current=repo.workspace(bot,user,now())
@@ -217,7 +224,7 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
                         if (p.state=="rate_limited" && p.messages.isEmpty()) {
                             finish(t.state,t.state.copy(step="retry",retryAt=maxOf(repo.localMonitoringRetryAt(),now()+1000)),t.scopes,
                                 p.notice ?: "Telegram ограничил запросы. Повторите позже.",listOf(listOf(button("Повторить","retry")))+nav())
-                        } else results(t.state,t.state.copy(step="results",messages=p.messages,cursor=p.cursor,pages=t.state.pages+1,
+                        } else results(bot,user,t.state,t.state.copy(step="results",messages=p.messages,cursor=p.cursor,pages=t.state.pages+1,
                             notice=p.notice ?: "Доступны частичные результаты".takeIf { p.state!="ok" }),t.scopes)
                     }
                 } catch(_:TimeoutCancellationException) {

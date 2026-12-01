@@ -33,6 +33,8 @@ class BotMobileData(
         }
     private fun safe(message: ResearchMessage, source: TelegramSource) = message.copy(sourceKey = source.key,
         text = message.text?.take(4000), link = verifiedTelegramLink(message.link), attachments = null)
+    fun canView(botId: Long,user: Long,message: ResearchMessage): Boolean = message.availability=="available" &&
+        sources(botId,user).any { accepts(it,message) }
     fun matches(botId: Long, user: Long, before: Long, unreadOnly: Boolean): NotificationPage {
         val allowed = sources(botId, user)
         if (isOwner(botId, user)) {

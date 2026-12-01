@@ -795,7 +795,7 @@ class Repositories(path: Path) : AutoCloseable {
             arrayOf(it.getLong(1), it.getLong(2), it.getString(3), it.getString(4))
         }.forEach { row ->
             val payload = json.decodeFromString<BotPayload>(row[2] as String)
-            if (payload.sourceKey != null && (!botContentPermitted(row[1] as Long, payload.sourceKey) ||
+            if (payload.sourceKey != null && (!botPayloadSourcePermitted(row[1] as Long, payload.sourceKey) ||
                     !deliveryEnabled && (row[3] as String).startsWith("local-match:"))) cancelBotDelivery(row[0] as Long)
         }
     }
@@ -808,6 +808,13 @@ class Repositories(path: Path) : AutoCloseable {
         (payload.sourceKey?.let { botContentPermitted(user,it) } ?: sources().any {
             it.chatId==payload.channelId && it.scope.kind==ScopeKind.CHAT && botContentPermitted(user,it.key)
         })
+    @Synchronized fun botPayloadSourcePermitted(user: Long,key: String): Boolean {
+        val bot = botPolicyId ?: return false
+        if(botOwner(bot,user)) return botContentPermitted(user,key)
+        return botActorAllowed(bot,user) && sources().any {
+            it.key==key && it.legacyChannel && it.isPublic && !it.protectedContent && it.access!=SourceAccess.UNAVAILABLE
+        }
+    }
     private fun botSourceFilter(sources: List<TelegramSource>, dataColumn: String, chatColumn: String, nested: Boolean): Pair<String, List<Any?>> {
         if (sources.isEmpty()) return "0" to emptyList()
         val prefix = if (nested) "$.message" else "$"

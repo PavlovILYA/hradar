@@ -143,7 +143,7 @@ class BotService(
         if (repo.botOwner(botId!!,item.userId) && (item.eventKey.startsWith("match:") || item.eventKey.startsWith("local-match:")) &&
             !repo.botOwnerNotificationPermitted(item.userId,payload)) return false
         if (payload.menuNonce != null && !repo.botMenuCurrent(botId!!, item.userId, payload.menuNonce, now())) return false
-        if (payload.sourceKey != null && !repo.botContentPermitted(item.userId, payload.sourceKey)) return false
+        if (payload.sourceKey != null && !repo.botPayloadSourcePermitted(item.userId, payload.sourceKey)) return false
         if (payload.publishRequestId != null && !repo.publishPreviewValid(botId!!, item.userId, payload.publishRequestId, now())) return false
         return payload.mcpSourceId == null || (repo.botPublishPermitted(item.userId) && repo.mcpEnabled() && repo.mcpSources().any { it.id == payload.mcpSourceId })
     }

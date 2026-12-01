@@ -197,4 +197,42 @@ class BotMenuTest {
         }
     }
 
+    @Test fun cachedOwnerResultsCannotBeRenderedAfterSourceBecomesProtected() = runBlocking {
+        Fixture().use { f ->
+            val state=BotWorkspace("old-owner","menu",step="result",menuMessageId=19,menuOwner=true,
+                menuScopeKeys=listOf(f.source.key),messages=listOf(ResearchMessage(11,7,2000000000,"SYNTHETIC_FORBIDDEN_OWNER",f.source.title,null,sourceKey=f.source.key)))
+            f.repo.saveWorkspace(123,7,state,System.currentTimeMillis())
+            f.repo.refreshSource(f.source.key,f.source.copy(protectedContent=true))
+            val transition=f.menu.prepare(123,7,null,BotCallback("old",7,BotChat(7,"private"),"m:old-owner:results",messageId=19))!!
+            assertNull(f.menu.apply(123,7,transition))
+        }
+    }
+    @Test fun cachedGuestCardCannotBeExportedAfterPublicSourceIsRemoved() = runBlocking {
+        Fixture().use { f ->
+            f.repo.saveChannel(MonitoredChannel(-1001,"synthetic_channel","Synthetic channel"))
+            val source=f.mobile.sources(123,8).single()
+            val state=BotWorkspace("old-guest","menu",step="results",menuMessageId=19,menuOwner=false,
+                menuScopeKeys=listOf(source.key),messages=listOf(ResearchMessage(11,-1001,2000000000,"SYNTHETIC_FORBIDDEN_GUEST",source.title,source.username,sourceKey=source.key)))
+            f.repo.saveWorkspace(123,8,state,System.currentTimeMillis())
+            f.repo.deleteChannel(-1001)
+            val transition=f.menu.prepare(123,8,null,BotCallback("old",8,BotChat(8,"private"),"m:old-guest:result:0",messageId=19))!!
+            assertNull(f.menu.apply(123,8,transition))
+        }
+    }
+
+    @Test fun cachedStatusResetDoesNotCarryFormerPrivateMessagesIntoNewScope() = runBlocking {
+        Fixture().use { f ->
+            val state=BotWorkspace("old-owner","menu",step="result",menuMessageId=19,menuOwner=true,
+                menuScopeKeys=listOf(f.source.key),messages=listOf(ResearchMessage(11,7,2000000000,"SYNTHETIC_OLD_SCOPE",f.source.title,null,sourceKey=f.source.key)))
+            f.repo.saveWorkspace(123,7,state,System.currentTimeMillis())
+            f.repo.refreshSource(f.source.key,f.source.copy(protectedContent=true))
+            val reset=f.menu.apply(123,7,f.menu.prepare(123,7,"/status",null)!!)!!
+            assertFalse(reset.text.contains("SYNTHETIC_OLD_SCOPE"))
+            val result=f.menu.prepare(123,7,null,BotCallback("forged",7,BotChat(7,"private"),"m:${reset.menuNonce}:results",messageId=19))!!
+            val payload=f.menu.apply(123,7,result)
+            assertFalse(payload?.text.orEmpty().contains("SYNTHETIC_OLD_SCOPE"))
+            assertTrue(f.repo.workspace(123,7,System.currentTimeMillis())!!.messages.isEmpty())
+        }
+    }
+
 }
