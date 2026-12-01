@@ -16,7 +16,7 @@ class OwnerWorkflowService(
     private val onSaved: () -> Unit = {},
 ) {
     private val mutations = Mutex()
-    suspend fun save(input: SearchTemplate): SearchTemplate = mutations.withLock {
+    suspend fun save(input: SearchTemplate, authorize: () -> Unit = {}): SearchTemplate = mutations.withLock {
         val validated = MatchingService().validate(input)
         val previous = withContext(Dispatchers.IO) { repo.template(input.id) }
         require(previous != null || validated.sourceMode == "chats") { "Выберите чаты для мониторинга" }
@@ -38,7 +38,10 @@ class OwnerWorkflowService(
             } else null
             observations += SubscriptionObservation(source, old, head, since)
         }
-        withContext(Dispatchers.IO) { repo.saveOwnerTemplate(template, previous, subscriptions, observations).also { onSaved() } }
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            synchronized(repo) { authorize(); repo.saveOwnerTemplate(template, previous, subscriptions, observations).also { onSaved() } }
+        }
     }
 }
 

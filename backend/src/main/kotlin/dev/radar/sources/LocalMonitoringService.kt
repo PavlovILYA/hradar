@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import org.drinkless.tdlib.TdApi
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Explicit owner-local monitoring. Native callbacks enqueue only; writes never reach public adapters. */
+/** Owner-local monitoring. Native callbacks enqueue only; Bot delivery requires explicit owner scopes. */
 class LocalMonitoringService(
     private val repo: Repositories,
     private val reader: SourceReadService,

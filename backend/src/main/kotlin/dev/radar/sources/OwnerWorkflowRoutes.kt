@@ -19,8 +19,8 @@ import java.security.MessageDigest
 @Serializable data class OwnerSearchResult(val messages: List<ResearchMessage>, val cursor: String, val state: String,
     val notice: String?, val fetchedAt: Long, val origin: String)
 
-fun Application.configureOwnerWorkflow(repo: Repositories, reader: SourceReadService, monitoring: LocalMonitoringService) {
-    val workflow = OwnerWorkflowService(repo, monitoring::activationPage, monitoring::refreshConfiguration)
+fun Application.configureOwnerWorkflow(repo: Repositories, reader: SourceReadService, monitoring: LocalMonitoringService,
+    workflow: OwnerWorkflowService = OwnerWorkflowService(repo, monitoring::activationPage, monitoring::refreshConfiguration)) {
     val searchGate = Mutex()
     val local = createRouteScopedPlugin("OwnerWorkflowLocalAccess") {
         onCall { call ->
