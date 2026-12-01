@@ -1,7 +1,7 @@
 package dev.radar.bot
 
 import dev.radar.research.*
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import java.nio.file.Files
 import kotlin.test.*
 
@@ -99,6 +99,26 @@ class BotTransportServiceTest {
                 assertEquals("current",repo.workspace(123,7,System.currentTimeMillis())!!.nonce)
                 assertEquals(0,service.status().delivery.pending)
             }
+        }
+    }
+
+    @Test fun failedTeardownCannotBeTreatedAsAcknowledgedOnSecondClose(): Unit = runBlocking {
+        Repositories(Files.createTempDirectory("bot-close-ack").resolve("db")).use { repo ->
+            val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
+            val gateway=object:BotGateway {
+                override suspend fun identity()=BotIdentity(123,"synthetic_bot")
+                override suspend fun updates(offset:Long):List<BotUpdate> = withContext(NonCancellable) {
+                    entered.complete(Unit);release.await();emptyList()
+                }
+                override suspend fun send(chatId:Long,payload:BotPayload)=1L
+                override suspend fun answerCallback(id:String,text:String) {}
+            }
+            val service=BotService(config(),repo,SubscriptionService(repo,MatchingService()),{"ready"},gatewayFactory={gateway})
+            service.start();withTimeout(3000) { entered.await() }
+            try {
+                assertFailsWith<IllegalStateException> { service.close() }
+                assertFailsWith<IllegalStateException> { service.close() }
+            } finally { release.complete(Unit);service.close() }
         }
     }
 

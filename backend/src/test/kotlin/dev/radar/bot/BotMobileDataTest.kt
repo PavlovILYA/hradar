@@ -108,4 +108,24 @@ class BotMobileDataTest {
         }
     }
 
+    @Test fun activeRuleWithPausedLocalScopesCanActuallyResumeTracking(): Unit = runBlocking {
+        Repositories(Files.createTempDirectory("bot-paused-scope").resolve("db")).use { repo ->
+            val source=repo.saveSource(TelegramSource(chatId=7,type=SourceType.PRIVATE,title="Synthetic private"))
+            val rule=repo.saveTemplate(SearchTemplate(name="Java",required=listOf("java"),telegramQuery="java",sourceMode="chats",sourceKeys=listOf(source.key),active=true,subscribed=true))
+            repo.configureLocalSubscription(source,rule,null,false)
+            repo.configureBot(123,setOf(7));repo.saveBotAccess(123,7,"owner","Synthetic",null)
+            repo.registerBotRecipient(123,7,7,1);repo.configureBotContent(123,7,setOf(source.key),false)
+            val matching=MatchingService()
+            val mobile=BotMobileData(repo,NotificationService(repo,matching),SourceReadService(repo,execute={error("No RPC")}),
+                OwnerWorkflowService(repo,{_,_,_->SourceMessagePage(emptyList())}),RecruiterService(repo,RecruiterSearchPort { error("No public search") }),SubscriptionService(repo,matching))
+            assertEquals(BotMobileData.TrackingState.STOPPED,mobile.trackingState(rule))
+            mobile.setTracking(123,7,rule.id,true)
+            assertEquals(BotMobileData.TrackingState.ACTIVE,mobile.trackingState(rule))
+            assertTrue(repo.localSubscriptions().single().enabled)
+            val current=repo.localSubscriptions().single()
+            mobile.setTracking(123,7,rule.id,true)
+            assertEquals(current,repo.localSubscriptions().single())
+        }
+    }
+
 }

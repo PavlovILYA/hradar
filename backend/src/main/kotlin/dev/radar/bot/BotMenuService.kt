@@ -76,7 +76,7 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
                 "home" -> return home(bot,user,old,scopes)
                 "overview" -> {
                     val inbox=data.matches(bot,user,Long.MAX_VALUE,false); val rules=data.templates(bot,user)
-                    return finish(old,state.copy(step="overview"),scopes,"Обзор разрешённых данных\nНепрочитанных совпадений: ${inbox.unread}\nСохранённых поисков: ${rules.size}\nСледят за новыми: ${rules.count { it.active && it.subscribed }}\nДоступных областей: ${scopes.size}",listOf(listOf(button("Обновить","overview")))+nav())
+                    return finish(old,state.copy(step="overview"),scopes,"Обзор разрешённых данных\nНепрочитанных совпадений: ${inbox.unread}\nСохранённых поисков: ${rules.size}\nСледят за новыми: ${data.trackingStates(rules).values.count { it == BotMobileData.TrackingState.ACTIVE }}\nДоступных областей: ${scopes.size}",listOf(listOf(button("Обновить","overview")))+nav())
                 }
                 "status" -> return finish(old,state.copy(step="status"),scopes,"hradar · мобильное рабочее пространство\n${if(data.isOwner(bot,user)) "Владелец активного профиля" else "Приглашённый пользователь: публичные разрешённые источники"}\nДоступных областей: ${scopes.size}\nРазрешения и доставка настраиваются в hradar → Telegram Bot. Пока hradar остановлен, бот и мониторинг не работают. Файлы документов через бота не передаются.",nav())
                 "matches","unread" -> {
@@ -106,7 +106,7 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
                 "tracking" -> {
                     require(data.isOwner(bot,user) && state.step=="template")
                     val t=data.templates(bot,user).firstOrNull { it.id==state.name } ?: return ignored(old,scopes)
-                    return finish(old,state.copy(step="confirm",mode=if(t.active && t.subscribed) "off" else "on"),scopes,"${if(t.active && t.subscribed) "Остановить" else "Включить"} отслеживание «${t.name.take(100)}»? Изменение общее с веб-интерфейсом hradar.",listOf(listOf(button("Подтвердить","confirm")),listOf(button("Отмена","templateBack")))+nav())
+                    return finish(old,state.copy(step="confirm",mode=if(data.trackingState(t) == BotMobileData.TrackingState.ACTIVE) "off" else "on"),scopes,"${if(data.trackingState(t) == BotMobileData.TrackingState.ACTIVE) "Остановить" else "Включить"} отслеживание «${t.name.take(100)}»? Изменение общее с веб-интерфейсом hradar.",listOf(listOf(button("Подтвердить","confirm")),listOf(button("Отмена","templateBack")))+nav())
                 }
                 "confirm" -> {
                     require(data.isOwner(bot,user) && state.step=="confirm")
@@ -189,12 +189,12 @@ class BotMenuService(private val repo: Repositories, private val data: BotMobile
         return finish(old,s,scopes,text(m)+(if(save) "\n\nСохранено" else ""),(if(!save && s.step!="savedCard") listOf(listOf(button("Сохранить","saveCard"))) else emptyList())+original(m)+nav(if(s.step=="savedCard") "saved" else "results"),m.sourceKey,saved=m.takeIf { save })
     }
     private fun templates(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>):MenuTransition {
-        val all=data.templates(bot,user);val p=all.drop(s.menuPage*8).take(8)
-        return finish(old,s.copy(menuRefs=p.map { it.id }),scopes,if(all.isEmpty()) "Нет сохранённых поисков в разрешённых областях. Создайте поиск в hradar." else "Сохранённые поиски · ${all.size}",p.mapIndexed { i,t -> listOf(button("${if(t.active && t.subscribed) "●" else "○"} ${t.name.take(50)}","template:$i")) }+pageButtons(s.menuPage,(s.menuPage+1)*8<all.size)+nav())
+        val all=data.templates(bot,user);val p=all.drop(s.menuPage*8).take(8);val states=data.trackingStates(p)
+        return finish(old,s.copy(menuRefs=p.map { it.id }),scopes,if(all.isEmpty()) "Нет сохранённых поисков в разрешённых областях. Создайте поиск в hradar." else "Сохранённые поиски · ${all.size}",p.mapIndexed { i,t -> listOf(button("${states.getValue(t.id).marker} ${t.name.take(50)}","template:$i")) }+pageButtons(s.menuPage,(s.menuPage+1)*8<all.size)+nav())
     }
     private fun template(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>):MenuTransition {
         val t=data.templates(bot,user).firstOrNull { it.id==s.name } ?: return ignored(old,scopes)
-        return finish(old,s.copy(step="template"),scopes,"${t.name.take(100)}\nЗапрос: ${t.telegramQuery.take(300)}\nAND: ${t.required.joinToString(", ").take(250).ifBlank { "—" }}\nOR: ${t.any.joinToString(", ").take(250).ifBlank { "—" }}\nNOT: ${t.excluded.joinToString(", ").take(250).ifBlank { "—" }}\nОтслеживание: ${if(t.active && t.subscribed) "включено" else "остановлено"}",(if(data.isOwner(bot,user)) listOf(listOf(button(if(t.active && t.subscribed) "Остановить отслеживание" else "Следить за новыми","tracking"))) else emptyList())+nav("templates"))
+        return finish(old,s.copy(step="template"),scopes,"${t.name.take(100)}\nЗапрос: ${t.telegramQuery.take(300)}\nAND: ${t.required.joinToString(", ").take(250).ifBlank { "—" }}\nOR: ${t.any.joinToString(", ").take(250).ifBlank { "—" }}\nNOT: ${t.excluded.joinToString(", ").take(250).ifBlank { "—" }}\nОтслеживание: ${data.trackingState(t).label}",(if(data.isOwner(bot,user)) listOf(listOf(button(if(data.trackingState(t) == BotMobileData.TrackingState.ACTIVE) "Остановить отслеживание" else "Следить за новыми","tracking"))) else emptyList())+nav("templates"))
     }
     private fun results(bot:Long,user:Long,old:BotWorkspace?,s:BotWorkspace,scopes:Set<String>):MenuTransition {
         require(s.messages.all { data.canView(bot,user,it) }) { "Доступ к публикациям изменился" }

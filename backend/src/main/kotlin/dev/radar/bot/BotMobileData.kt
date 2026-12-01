@@ -82,10 +82,31 @@ class BotMobileData(
             keys.isNotEmpty() && allowed.containsAll(keys) && (isOwner(botId, user) || template.sourceMode != "chats")
         }
     }
+    enum class TrackingState(val label: String, val marker: String) {
+        STOPPED("остановлено", "○"), PARTIAL("включено частично", "◐"), ACTIVE("включено", "●")
+    }
+    fun trackingStates(templates: List<SearchTemplate>): Map<String, TrackingState> {
+        val local = repo.localSubscriptions().groupBy { it.templateId }
+        return templates.associate { template ->
+            val state = if (!template.active || !template.subscribed) TrackingState.STOPPED
+            else if (template.sourceMode != "chats") TrackingState.ACTIVE
+            else {
+                val keys = template.sourceKeys.toSet()
+                val enabled = local[template.id].orEmpty().filter { it.enabled }.map { it.sourceKey }.toSet()
+                when {
+                    keys.isNotEmpty() && enabled.containsAll(keys) -> TrackingState.ACTIVE
+                    keys.any { it in enabled } -> TrackingState.PARTIAL
+                    else -> TrackingState.STOPPED
+                }
+            }
+            template.id to state
+        }
+    }
+    fun trackingState(template: SearchTemplate) = trackingStates(listOf(template)).getValue(template.id)
     suspend fun setTracking(botId: Long, user: Long, id: String, enabled: Boolean) {
         require(isOwner(botId, user)) { "Только владелец управляет мониторингом" }
         val template = templates(botId, user).firstOrNull { it.id == id } ?: throw IllegalArgumentException("Шаблон недоступен")
-        if (template.active == enabled && (!enabled || template.subscribed)) return
+        if (template.sourceMode != "chats" && template.active == enabled && (!enabled || template.subscribed)) return
         if (template.sourceMode == "chats") workflow.save(template.copy(active = enabled, subscribed = true)) { require(isOwner(botId,user) && templates(botId,user).any { it == template }) { "Доступ к источникам изменился" } }
         else synchronized(repo) {
             require(isOwner(botId,user) && templates(botId,user).any { it == template }) { "Доступ к поиску изменился" }

@@ -25,6 +25,7 @@ class BotService(
     private val handler = BotUpdateHandler(config, repo, subscriptions, statusText, now, workspace, menu, workScope = scope)
     private val started = AtomicBoolean()
     private val closed = AtomicBoolean()
+    private var transportClosed = false
     private val identityLock = Mutex()
     private val deliveryLock = Mutex()
     private val pollingLock = Mutex()
@@ -198,12 +199,19 @@ class BotService(
             if (ex.code in setOf(429, 401)) repo.setBotRetryAt(id, false, at)
         }
     }
-    override fun close() {
-        if (!closed.compareAndSet(false, true)) return
+    @Synchronized override fun close() {
+        closed.set(true)
         job.cancel()
-        gateway?.close()
-        check(runBlocking { withTimeoutOrNull(5_000) { job.join(); true } } == true) {
-            "Не удалось завершить подключение бота. Перезапустите профиль."
+        try {
+            if (!transportClosed) { gateway?.close(); transportClosed = true }
+            check(runBlocking { withTimeoutOrNull(5_000) { job.join(); true } } == true) {
+                "Не удалось завершить подключение бота. Перезапустите профиль."
+            }
+            state = "disabled"
+            notice = null
+        } catch (error: Exception) {
+            fail(BotApiException(category=BotFailureCategory.LOCAL),BotOperation.POLL)
+            throw IllegalStateException("Не удалось завершить подключение бота. Перезапустите профиль.")
         }
     }
 }
