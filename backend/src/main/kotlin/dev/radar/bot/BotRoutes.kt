@@ -7,6 +7,7 @@ import io.ktor.server.request.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+@Serializable private data class ContentInput(val sourceKeys: List<String>, val deliveryEnabled: Boolean)
 @Serializable private data class TokenInput(val token: String)
 @Serializable private data class EnabledInput(val enabled: Boolean)
 @Serializable private data class UserInput(val username: String, val id: Long)
@@ -23,6 +24,8 @@ fun Application.configureBotRoutes(bot: BotSettingsService) {
     routing { route("/api/integrations/bot") {
         get { call.respond(bot.status().status) }
         get("/settings") { call.respond(bot.status()) }
+        post("/probe") { call.respond(bot.probe()) }
+        put("/content") { val value = input<ContentInput>(call); call.respond(bot.contentAccess(value.sourceKeys, value.deliveryEnabled)) }
         post("/check") { call.respond(bot.checkToken(input<TokenInput>(call).token)) }
         put("/connection") { call.respond(bot.connect(input<TokenInput>(call).token)) }
         put("/enabled") { call.respond(bot.enable(input<EnabledInput>(call).enabled)) }

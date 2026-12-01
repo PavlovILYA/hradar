@@ -10,6 +10,9 @@ import kotlinx.serialization.Serializable
     val cursor: String = "", val name: String = "", val required: List<String> = emptyList(),
     val alternatives: List<String> = emptyList(), val excluded: List<String> = emptyList(),
     val pages: Int = 0, val retryAt: Long = 0, val notice: String? = null,
+    val menuMessageId: Long? = null, val menuRefs: List<String> = emptyList(),
+    val menuPage: Int = 0, val menuNext: String = "", val menuBack: List<String> = emptyList(),
+    val selectedKey: String? = null, val menuScopeKeys: List<String> = emptyList(), val menuOwner: Boolean? = null,
 )
 data class WorkspaceDecision(val message: ResearchMessage, val status: String)
 data class WorkspaceTransition(val state: BotWorkspace?, val payload: BotPayload, val decision: WorkspaceDecision? = null, val template: SearchTemplate? = null)

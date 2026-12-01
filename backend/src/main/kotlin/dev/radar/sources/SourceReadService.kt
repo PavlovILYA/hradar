@@ -14,7 +14,7 @@ import java.util.UUID
     val state: String = "ok", val notice: String? = null,
 )
 
-/** Owner-local selected sources. Never feeds the public recruiter, Bot or MCP adapters. */
+/** Owner-local selected sources. External use requires a separate actor-scoped consent adapter. */
 class SourceReadService(
     private val repo: Repositories,
     private val now: () -> Long = System::currentTimeMillis,

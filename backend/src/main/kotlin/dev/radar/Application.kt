@@ -122,21 +122,23 @@ private fun runProfileApplication(
     val notifications = NotificationService(repositories, matching)
     val subscriptions = SubscriptionService(repositories, matching)
     val recruiter = RecruiterService(repositories, RecruiterSearchPort(search::search))
+    val sourceReader = dev.radar.sources.SourceReadService(repositories, execute = telegram::executeRead)
+    val localMonitoring = dev.radar.sources.LocalMonitoringService(repositories, sourceReader, { telegram.getStatus().let { it.authorized && it.connectionState == "Ready" } })
+    val mobileWorkflow = dev.radar.sources.OwnerWorkflowService(repositories, localMonitoring::activationPage, localMonitoring::refreshConfiguration)
+    val mobile = BotMobileData(repositories, notifications, sourceReader, mobileWorkflow, recruiter, subscriptions)
     val workspace = BotWorkspaceService(repositories, recruiter)
     val bot = BotSettingsService(paths, repositories, subscriptions,
         owner = { telegram.getMe().let { BotAccessUser(it.id, listOf(it.firstName, it.lastName).filter(String::isNotBlank).joinToString(" "), it.username, "owner") } },
         lookup = telegram::resolvePublicUser, statusText = {
         val status = telegram.getStatus()
         "hradar\nTDLib: ${status.authorizationState} · ${status.connectionState}\nМониторинг: ${repositories.channels().size} источников\nАктивные подписки: ${subscriptions.list().count { it.active && it.subscribed && it.sourceMode != "global" }}"
-    }, workspace = workspace, legacyConfig = BotConfig.managed(null, emptySet(), false), link = { chatId, messageId ->
+    }, workspace = workspace, menu = BotMenuService(repositories, mobile), legacyConfig = BotConfig.managed(null, emptySet(), false), link = { chatId, messageId ->
         (telegram.executeRead(TdApi.GetMessageLink().apply { this.chatId = chatId; this.messageId = messageId }) as TdApi.MessageLink).link
     })
     val monitoring = MonitoringService(telegram, repositories, search, notifications)
-    val sourceReader = dev.radar.sources.SourceReadService(repositories, execute = telegram::executeRead)
     // Resolve the established private profile: macOS temporary homes may use the /var alias.
     val documents = dev.radar.documents.DocumentService(repositories, sourceReader,
         paths.documents.toRealPath(), paths.session.toRealPath().resolve("documents"), telegram::executeRead)
-    val localMonitoring = dev.radar.sources.LocalMonitoringService(repositories, sourceReader, { telegram.getStatus().let { it.authorized && it.connectionState == "Ready" } })
     val sourceArchive = dev.radar.sources.SourceArchiveService(repositories, { key, cursor -> sourceReader.recent(key, cursor, 100) }, { telegram.getStatus().let { it.authorized && it.connectionState == "Ready" } })
     val historySync = HistorySyncService(repositories, telegram::getHistoryPage, { telegram.getStatus().let { it.authorized && it.connectionState == "Ready" } })
     val readPort = TdlibReadPort(telegram, search)
@@ -202,7 +204,7 @@ private fun runProfileApplication(
         install(StatusPages) {
             exception<BotApiException> { call, ex ->
                 val status = when (ex.code) { 401 -> HttpStatusCode.BadRequest; 409 -> HttpStatusCode.Conflict; 429 -> HttpStatusCode.TooManyRequests; else -> HttpStatusCode.BadGateway }
-                val message = when (ex.code) { 401 -> "Telegram отклонил токен бота"; 409 -> "Бот уже используется другим подключением"; 429 -> "Telegram ограничил запросы. Попробуйте позже"; else -> "Не удалось связаться с Telegram" }
+                val message = ex.failure(BotOperation.GET_ME, System.currentTimeMillis()).message
                 call.respondApiError(status, ApiError(message))
             }
             exception<io.ktor.server.plugins.BadRequestException> { call, _ -> call.respondApiError(HttpStatusCode.BadRequest, ApiError("Некорректный JSON запроса")) }
@@ -247,7 +249,7 @@ private fun runProfileApplication(
         configureRecruitmentRoutes(RecruitmentProjectService(repositories, matching, subscriptions, recruiter, localSearch = LocalProjectSearchService(repositories, RecruiterSearchPort(search::search))))
         configureSavedRoutes(repositories)
         configureRoutes(telegram)
-        configureOwnerWorkflow(repositories, sourceReader, localMonitoring)
+        configureOwnerWorkflow(repositories, sourceReader, localMonitoring, mobileWorkflow)
         configureResearchRoutes(telegram, repositories, matching, search, notifications)
         configureSourceRoutes(SourceCatalogService(TdlibSourceCatalog(telegram::executeRead), repositories), repositories, sourceReader, sourceArchive, localMonitoring)
         configureHistoryRoutes(telegram, repositories, historySync)

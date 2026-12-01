@@ -4,6 +4,7 @@ import dev.radar.desktop.RuntimePaths
 import dev.radar.research.Repositories
 import dev.radar.research.SubscriptionService
 import dev.radar.telegram.TelegramRequestException
+import dev.radar.sources.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -13,10 +14,13 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 
-@Serializable private data class StoredBot(val token: String, val identity: BotIdentity, val enabled: Boolean)
+@Serializable private data class StoredBot(val token: String, val identity: BotIdentity, val enabled: Boolean,
+    val sourceKeys: List<String> = emptyList(), val deliveryEnabled: Boolean = false, val contentOwnerId: Long? = null) { override fun toString() = "StoredBot(enabled=$enabled)" }
 @Serializable data class BotSettingsStatus(val status: BotStatus, val configured: Boolean, val enabled: Boolean,
     val identity: BotIdentity? = null, val owner: BotAccessUser? = null, val users: List<BotAccessUser> = emptyList(),
-    val invitations: List<BotInvitation> = emptyList(), val legacy: Boolean = false)
+    val invitations: List<BotInvitation> = emptyList(), val legacy: Boolean = false,
+    val contentSources: List<TelegramSource> = emptyList(), val availableContentSources: List<TelegramSource> = emptyList(),
+    val deliveryEnabled: Boolean = false)
 @Serializable data class BotInvitationLink(val id: String, val url: String, val expiresAt: Long)
 
 /** A single process owns the active BotService. Saved settings always outrank legacy env values. */
@@ -28,6 +32,7 @@ class BotSettingsService(
     private val now: () -> Long = System::currentTimeMillis,
     private val workspace: BotWorkspaceService? = null,
     private val legacyConfig: BotConfig = BotConfig.fromEnvironment(),
+    private val menu: BotMenuService? = null,
 ) : AutoCloseable {
     private val mutex = Mutex()
     private var stored: StoredBot? = readStored()
@@ -60,7 +65,13 @@ class BotSettingsService(
         val saved = stored
         val config = if (saved == null) legacyConfig else BotConfig.managed(saved.token,
             repo.botAccessUsers(saved.identity.id).map { it.id }.toSet(), saved.enabled)
-        return BotService(config, repo, subscriptions, statusText, link, now, gatewayFactory, workspace)
+        val service = BotService(config, repo, subscriptions, statusText, link, now, gatewayFactory, workspace, menu)
+        if (saved != null && config.enabled) {
+            val ownerId = repo.botAccessUsers(saved.identity.id).firstOrNull { it.role == "owner" }?.id
+            val validOwner = ownerId?.takeIf { it == saved.contentOwnerId }
+            repo.configureBotContent(saved.identity.id, ownerId, saved.sourceKeys.toSet().takeIf { validOwner != null }.orEmpty(), saved.deliveryEnabled && validOwner != null)
+        }
+        return service
     }
     fun start() { running = true; bot.start() }
     fun status(): BotSettingsStatus {
@@ -72,7 +83,9 @@ class BotSettingsService(
             registeredUsers = repo.botRegisteredCount(id), delivery = repo.botDeliveryCounts(id)) else base
         return BotSettingsStatus(operational, saved != null, saved?.enabled ?: legacyConfig.enabled,
             saved?.identity, users.find { it.role == "owner" }, users.filter { it.role == "guest" },
-            id?.let { repo.botInvitations(it, now()) }.orEmpty(), saved == null && legacyConfig.enabled)
+            id?.let { repo.botInvitations(it, now()) }.orEmpty(), saved == null && legacyConfig.enabled,
+            availableSources().filter { it.key in saved?.sourceKeys.orEmpty() && saved?.contentOwnerId == users.find { u -> u.role == "owner" }?.id },
+            availableSources(), saved?.deliveryEnabled == true)
     }
     private suspend fun verified(token: String): BotIdentity {
         require(token.matches(Regex("[1-9][0-9]*:[A-Za-z0-9_-]+")) && token.length <= 256) { "Некорректный токен бота" }
@@ -94,7 +107,8 @@ class BotSettingsService(
             }
         }
         if (account != null) repo.replaceBotOwner(identity.id, account.id, account.name, account.username)
-        val replacement = StoredBot(token, identity, enabled)
+        val sameOwner = stored?.takeIf { it.identity.id == identity.id && (account == null || it.contentOwnerId == account.id) }
+        val replacement = StoredBot(token, identity, enabled, sameOwner?.sourceKeys.orEmpty(), sameOwner?.deliveryEnabled ?: false, sameOwner?.contentOwnerId)
         save(replacement)
         stored = replacement
         switch()
@@ -102,13 +116,28 @@ class BotSettingsService(
     }
     suspend fun enable(enabled: Boolean): BotSettingsStatus = mutex.withLock {
         val current = stored ?: throw IllegalStateException("Сначала подключите бота")
+        var replacement = current.copy(enabled = enabled)
         if (enabled) {
             val account = owner()
             require(account.id > 0) { "Завершите вход в Telegram в интерфейсе hradar" }
             repo.replaceBotOwner(current.identity.id, account.id, account.name, account.username)
+            if (current.contentOwnerId != account.id) replacement = replacement.copy(sourceKeys = emptyList(), deliveryEnabled = false, contentOwnerId = null)
         }
-        val replacement = current.copy(enabled = enabled)
         save(replacement); stored = replacement; switch(); status()
+    }
+    private fun availableSources() = repo.sources().filter { !it.protectedContent && it.access != SourceAccess.UNAVAILABLE }
+    suspend fun probe(): BotProbeResult = mutex.withLock { bot.probe() }
+    suspend fun contentAccess(sourceKeys: List<String>, deliveryEnabled: Boolean): BotSettingsStatus = mutex.withLock {
+        val current = stored ?: throw IllegalStateException("Сначала подключите бота")
+        val account = owner()
+        require(repo.botAccessUsers(current.identity.id).any { it.id == account.id && it.role == "owner" }) { "Владелец аккаунта изменился. Включите бота заново" }
+        require(sourceKeys.size <= 10 && sourceKeys.distinct().size == sourceKeys.size && sourceKeys.all { key -> availableSources().any { it.key == key } }) { "Выберите доступные области без защищённого содержимого" }
+        require(!deliveryEnabled || sourceKeys.isNotEmpty()) { "Выберите области для доставки" }
+        val replacement = current.copy(sourceKeys = sourceKeys, deliveryEnabled = deliveryEnabled, contentOwnerId = account.id)
+        save(replacement)
+        stored = replacement
+        repo.configureBotContent(current.identity.id, account.id, sourceKeys.toSet(), deliveryEnabled)
+        status()
     }
     private fun switch() {
         bot.close() // Cancels the old getUpdates request before another worker can start.

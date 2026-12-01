@@ -20,6 +20,9 @@ class Repositories(path: Path) : AutoCloseable {
     private val db: Connection
     private var botPolicyId: Long? = null
     private var botAllowedUsers: Set<Long> = emptySet()
+    private var botContentOwner: Long? = null
+    private var botContentSources: Set<String> = emptySet()
+    private var botContentDelivery = false
     init {
         Files.createDirectories(path.toAbsolutePath().parent)
         db = DriverManager.getConnection("jdbc:sqlite:${path.toAbsolutePath()}")
@@ -247,7 +250,13 @@ class Repositories(path: Path) : AutoCloseable {
             if (botId != null && effectiveTemplate.notificationsEnabled) {
                 val payload = inboxPayload(record).let { it.copy(buttons = listOf(listOf(BotButton("Просмотреть", "match:${record.id}"))) + it.buttons) }
                 rows("SELECT user_id,chat_id FROM bot_recipients WHERE bot_id=? AND active=1 AND registered_since<=?", listOf(botId, message.date)) { it.getLong(1) to it.getLong(2) }
-                    .filter { it.first in botAllowedUsers && publicationStatus(botId, it.first, message.channelId, message.id) != "REJECTED" }.forEach { (userId, chatId) -> enqueueBot(botId, "match:${record.id}", userId, chatId, payload) }
+                    .filter { it.first in botAllowedUsers && publicationStatus(botId, it.first, message.channelId, message.id) != "REJECTED" }.forEach { (userId, chatId) ->
+                        if (botOwner(botId,userId)) {
+                            val key = sources().firstOrNull { it.chatId==message.channelId && it.scope.kind==ScopeKind.CHAT && botContentPermitted(userId,it.key) }?.key
+                            if(botContentDelivery && key!=null) enqueueBot(botId,"match:${record.id}",userId,chatId,
+                                payload.copy(sourceKey=key,needsLink=false,buttons=listOf(listOf(BotButton("Открыть публикацию","i:open:${record.id}"),BotButton("Прочитано","i:read:${record.id}")),listOf(BotButton("Сохранить","i:save:${record.id}"),BotButton("Меню","i:home")))))
+                        } else enqueueBot(botId, "match:${record.id}", userId, chatId, payload)
+                    }
             }
         }
         inserted > 0
@@ -255,13 +264,17 @@ class Repositories(path: Path) : AutoCloseable {
     @Synchronized fun notifications(limit: Int = 50, before: Long = Long.MAX_VALUE): List<NotificationRecord> = rows("SELECT m.data,n.is_read,n.rowid FROM notifications n JOIN matched_messages m ON m.id=n.id WHERE n.rowid<? ORDER BY n.rowid DESC LIMIT ?", listOf(before, limit)) {
         json.decodeFromString<NotificationRecord>(it.getString(1)).copy(read = it.getInt(2) == 1, sequence = it.getLong(3))
     }
-    @Synchronized fun recentMatches(limit: Int, before: Long = Long.MAX_VALUE, sources: Set<Long>? = null, botId: Long? = null, user: Long? = null): List<NotificationRecord> {
+    @Synchronized fun recentMatches(limit: Int, before: Long = Long.MAX_VALUE, sources: Set<Long>? = null, botId: Long? = null, user: Long? = null, unreadOnly: Boolean = false): List<NotificationRecord> {
         require(limit in 1..50 && before > 0)
         if (sources != null && sources.isEmpty()) return emptyList()
         val scope = sources?.let { " AND m.channel_id IN (${it.joinToString(",") { "?" }})" }.orEmpty() + if (botId != null && user != null) " AND NOT EXISTS(SELECT 1 FROM publication_decisions d WHERE d.bot_id=? AND d.user_id=? AND d.channel_id=m.channel_id AND d.message_id=m.message_id AND d.status='REJECTED')" else ""
-        return rows("SELECT m.data,n.is_read,n.rowid FROM notifications n JOIN matched_messages m ON m.id=n.id WHERE n.rowid<?$scope ORDER BY n.rowid DESC LIMIT ?", listOf(before) + sources.orEmpty().toList() + (if (botId != null && user != null) listOf(botId, user) else emptyList()) + limit) {
+        return rows("SELECT m.data,n.is_read,n.rowid FROM notifications n JOIN matched_messages m ON m.id=n.id WHERE n.rowid<?$scope${if(unreadOnly) " AND n.is_read=0" else ""} ORDER BY n.rowid DESC LIMIT ?", listOf(before) + sources.orEmpty().toList() + (if (botId != null && user != null) listOf(botId, user) else emptyList()) + limit) {
             json.decodeFromString<NotificationRecord>(it.getString(1)).copy(read = it.getInt(2) == 1, sequence = it.getLong(3))
         }
+    }
+    @Synchronized fun botPublicUnread(botId: Long,user: Long,sources: Set<Long>): Int {
+        if(sources.isEmpty()) return 0
+        return rows("SELECT COUNT(*) FROM notifications n JOIN matched_messages m ON m.id=n.id WHERE n.is_read=0 AND m.channel_id IN (${sources.joinToString(",") { "?" }}) AND NOT EXISTS(SELECT 1 FROM publication_decisions d WHERE d.bot_id=? AND d.user_id=? AND d.channel_id=m.channel_id AND d.message_id=m.message_id AND d.status='REJECTED')",sources.toList()+listOf(botId,user)) { it.getInt(1) }.single()
     }
     @Synchronized fun newerMatch(sequence: Long, botId: Long? = null, user: Long? = null): NotificationRecord? {
         val scope = if (botId != null && user != null) " AND NOT EXISTS(SELECT 1 FROM publication_decisions d WHERE d.bot_id=? AND d.user_id=? AND d.channel_id=m.channel_id AND d.message_id=m.message_id AND d.status='REJECTED')" else ""
@@ -320,6 +333,24 @@ class Repositories(path: Path) : AutoCloseable {
             require(state.messages.size <= 50)
             update("INSERT INTO bot_workspace VALUES(?,?,?,?) ON CONFLICT(bot_id,user_id) DO UPDATE SET data=excluded.data,expires_at=excluded.expires_at", botId, user, json.encodeToString(state), now + 3_600_000)
         }
+    }
+    @Synchronized fun botMenuCurrent(botId: Long, user: Long, nonce: String, now: Long): Boolean =
+        botId == botPolicyId && user in botAllowedUsers && botRegistered(botId, user) &&
+            workspace(botId, user, now)?.let { state -> state.kind == "menu" && state.nonce == nonce && (state.menuOwner==null || state.menuOwner==botOwner(botId,user)) &&
+                state.menuScopeKeys.all { key -> if (botOwner(botId,user)) botContentPermitted(user,key)
+                    else sources().any { it.key==key && it.legacyChannel && it.isPublic && !it.protectedContent && it.access!=SourceAccess.UNAVAILABLE } } } == true
+    @Synchronized fun botMenuMessageId(botId: Long, user: Long): Long? =
+        rows("SELECT data FROM bot_workspace WHERE bot_id=? AND user_id=?",listOf(botId,user)) { json.decodeFromString<BotWorkspace>(it.getString(1)).menuMessageId }.firstOrNull()
+    @Synchronized fun confirmBotMenuDelivery(botId: Long, user: Long, nonce: String, messageId: Long, now: Long) {
+        if (!botMenuCurrent(botId, user, nonce, now)) return
+        val state = workspace(botId, user, now) ?: return
+        saveWorkspace(botId, user, state.copy(menuMessageId = messageId), now)
+    }
+    @Synchronized internal fun completeBotMenu(botId: Long, user: Long, nonce: String, now: Long,
+        render: () -> BotPayload?) = atomic {
+        if (!botMenuCurrent(botId, user, nonce, now)) return@atomic
+        val payload = render() ?: return@atomic
+        enqueueBot(botId, "menu:${payload.menuNonce}", user, user, payload)
     }
     @Synchronized fun publicationStatus(botId: Long, user: Long, channel: Long, message: Long): String? = rows("SELECT status FROM publication_decisions WHERE bot_id=? AND user_id=? AND channel_id=? AND message_id=?", listOf(botId, user, channel, message)) { it.getString(1) }.firstOrNull()
     @Synchronized fun decidePublication(botId: Long, user: Long, message: ResearchMessage, status: String) {
@@ -580,7 +611,7 @@ class Repositories(path: Path) : AutoCloseable {
         update("INSERT INTO local_subscriptions VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", state.id, source.key, template.id, json.encodeToString(state))
         state
     }
-    /** Match insertion and recovery checkpoint share a transaction; no external adapter tables are involved. */
+    /** Match, checkpoint and explicitly permitted Bot outbox event commit together. */
     @Synchronized fun commitLocalMonitoring(expected: LocalSubscription, source: TelegramSource, template: SearchTemplate,
         next: LocalSubscription, messages: List<ResearchMessage>, matching: MatchingService): Boolean = atomic {
         if (!expected.enabled || localSubscription(expected.id) != expected || !sameLocalSource(source) || this.template(template.id) != template || !template.active) return@atomic false
@@ -595,7 +626,18 @@ class Repositories(path: Path) : AutoCloseable {
             writeLocalPublication(publication)
             val id = UUID.nameUUIDFromBytes("local:${template.id}:${message.channelId}:${message.id}".toByteArray()).toString()
             val record = LocalMatch(id, template.id, template.name, publication)
-            projectInbox(NotificationRecord(id, template.id, template.name, publication), true)
+            val fresh = projectInbox(NotificationRecord(id, template.id, template.name, publication), true)
+            val botId = botPolicyId
+            val recipient = botContentOwner
+            if (fresh && botId != null && recipient != null && botContentDelivery && template.notificationsEnabled &&
+                botContentPermitted(recipient, source.key) &&
+                rows("SELECT registered_since FROM bot_recipients WHERE bot_id=? AND user_id=? AND active=1", listOf(botId, recipient)) { it.getLong(1) }.firstOrNull()?.let { message.date >= it } == true) {
+                val payload = inboxPayload(NotificationRecord(id, template.id, template.name, publication)).copy(
+                    sourceKey = source.key, needsLink = false,
+                    buttons = listOf(listOf(BotButton("Открыть", "i:open:$id"), BotButton("Прочитано", "i:read:$id")),
+                        listOf(BotButton("Сохранить", "i:save:$id"), BotButton("Меню", "i:home"))))
+                enqueueBot(botId, "local-match:$id", recipient, recipient, payload)
+            }
             update("INSERT INTO local_matches(id,template_id,chat_id,message_id,data) VALUES(?,?,?,?,?) ON CONFLICT(template_id,chat_id,message_id) DO UPDATE SET data=excluded.data",
                 id, template.id, message.channelId, message.id, json.encodeToString(record))
         }
@@ -603,12 +645,13 @@ class Repositories(path: Path) : AutoCloseable {
         true
     }
     /** Owner-local projection only. Public adapter queries deliberately keep their old tables. */
-    private fun projectInbox(record: NotificationRecord, live: Boolean, at: Long = System.currentTimeMillis()) {
+    private fun projectInbox(record: NotificationRecord, live: Boolean, at: Long = System.currentTimeMillis()): Boolean {
         val prefs = desktopPreferences()
         val deliver = live && prefs.enabled && template(record.templateId)?.notificationsEnabled != false
-        update("INSERT INTO owner_inbox(id,template_id,chat_id,message_id,data,is_read,detected_at,delivery) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(template_id,chat_id,message_id) DO NOTHING",
+        val inserted = update("INSERT INTO owner_inbox(id,template_id,chat_id,message_id,data,is_read,detected_at,delivery) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(template_id,chat_id,message_id) DO NOTHING",
             record.id, record.templateId, record.message.channelId, record.message.id, json.encodeToString(record), record.read, at, if (deliver) "PENDING" else "NONE")
         if (record.read) readInboxIdentity(record.templateId, record.message.channelId, record.message.id)
+        return inserted > 0
     }
     @Synchronized fun inboxPage(limit: Int, before: Long): NotificationPage {
         require(limit in 1..100 && before > 0)
@@ -729,6 +772,76 @@ class Repositories(path: Path) : AutoCloseable {
         require(template.subscribed && template.sourceMode != "global") { "Это не подписка на мониторинг" }
         return saveTemplate(matching.validate(template.copy(active = active)))
     }
+    @Synchronized fun botActorAllowed(botId: Long, user: Long): Boolean = botId == botPolicyId && user in botAllowedUsers && botRegistered(botId, user)
+    @Synchronized fun botOwner(botId: Long, user: Long): Boolean = botId == botPolicyId && user in botAllowedUsers &&
+        rows("SELECT 1 FROM bot_access WHERE bot_id=? AND user_id=? AND role='owner'", listOf(botId, user)) { true }.isNotEmpty()
+    /** Profile settings own these grants. Invitation/registration never creates content permission. */
+    @Synchronized fun configureBotContent(botId: Long?, owner: Long?, sourceKeys: Set<String>, deliveryEnabled: Boolean) = atomic {
+        val changed = botContentOwner != owner || botContentSources != sourceKeys || botContentDelivery != deliveryEnabled
+        botContentOwner = owner
+        botContentSources = sourceKeys.toSet()
+        botContentDelivery = deliveryEnabled
+        if (changed && botId != null) {
+            // Aggregate menus contain titles too; invalidate their state and queued renderings.
+            rows("SELECT user_id,data FROM bot_workspace WHERE bot_id=?", listOf(botId)) {
+                it.getLong(1) to json.decodeFromString<BotWorkspace>(it.getString(2))
+            }.forEach { (user, previous) ->
+                val reset = BotWorkspace(UUID.randomUUID().toString().replace("-", "").take(12), "menu", step="home",menuMessageId=previous.menuMessageId)
+                update("UPDATE bot_workspace SET data=? WHERE bot_id=? AND user_id=?",json.encodeToString(reset),botId,user)
+            }
+            update("UPDATE bot_outbox SET state='CANCELLED',payload='' WHERE bot_id=? AND state='PENDING' AND json_extract(payload,'$.menuNonce') IS NOT NULL", botId)
+        }
+        if (botId != null) rows("SELECT id,user_id,payload,event_key FROM bot_outbox WHERE bot_id=? AND state='PENDING'", listOf(botId)) {
+            arrayOf(it.getLong(1), it.getLong(2), it.getString(3), it.getString(4))
+        }.forEach { row ->
+            val payload = json.decodeFromString<BotPayload>(row[2] as String)
+            if (payload.sourceKey != null && (!botPayloadSourcePermitted(row[1] as Long, payload.sourceKey) ||
+                    !deliveryEnabled && (row[3] as String).startsWith("local-match:"))) cancelBotDelivery(row[0] as Long)
+        }
+    }
+    @Synchronized fun botContentPermitted(user: Long, sourceKey: String): Boolean {
+        val id = botPolicyId ?: return false
+        return user == botContentOwner && botOwner(id, user) && botRegistered(id, user) && sourceKey in botContentSources &&
+            sources().any { it.key == sourceKey && !it.protectedContent && it.access != SourceAccess.UNAVAILABLE }
+    }
+    @Synchronized fun botOwnerNotificationPermitted(user: Long,payload: BotPayload): Boolean = botContentDelivery &&
+        (payload.sourceKey?.let { botContentPermitted(user,it) } ?: sources().any {
+            it.chatId==payload.channelId && it.scope.kind==ScopeKind.CHAT && botContentPermitted(user,it.key)
+        })
+    @Synchronized fun botPayloadSourcePermitted(user: Long,key: String): Boolean {
+        val bot = botPolicyId ?: return false
+        if(botOwner(bot,user)) return botContentPermitted(user,key)
+        return botActorAllowed(bot,user) && sources().any {
+            it.key==key && it.legacyChannel && it.isPublic && !it.protectedContent && it.access!=SourceAccess.UNAVAILABLE
+        }
+    }
+    private fun botSourceFilter(sources: List<TelegramSource>, dataColumn: String, chatColumn: String, nested: Boolean): Pair<String, List<Any?>> {
+        if (sources.isEmpty()) return "0" to emptyList()
+        val prefix = if (nested) "$.message" else "$"
+        val publicChats = sources.filter { it.legacyChannel && it.scope.kind == ScopeKind.CHAT }.map { it.chatId }
+        val keys = sources.map { it.key }
+        val scope = "json_extract($dataColumn,'$prefix.sourceKey') IN (${keys.joinToString(",") { "?" }})"
+        val legacy = if (publicChats.isEmpty()) "" else " OR (json_extract($dataColumn,'$prefix.sourceKey') IS NULL AND $chatColumn IN (${publicChats.joinToString(",") { "?" }}))"
+        return "($scope$legacy)" to (keys + publicChats)
+    }
+    /** SQL scope applies before paging/counting, so neither counts nor sparse pages leak other chats. */
+    @Synchronized fun botScopedInbox(sources: List<TelegramSource>, before: Long, unreadOnly: Boolean): NotificationPage {
+        require(before > 0)
+        val (scope, args) = botSourceFilter(sources, "data", "chat_id", true)
+        val unread = rows("SELECT COUNT(*) FROM owner_inbox WHERE $scope AND is_read=0", args) { it.getInt(1) }.single()
+        val items = rows("SELECT data,is_read,sequence,detected_at FROM owner_inbox WHERE $scope AND sequence<?${if (unreadOnly) " AND is_read=0" else ""} ORDER BY sequence DESC LIMIT 11", args + before) {
+            json.decodeFromString<NotificationRecord>(it.getString(1)).copy(read = it.getInt(2) != 0, sequence = it.getLong(3), detectedAt = it.getLong(4))
+        }
+        return NotificationPage(items.take(10), unread, items.take(10).lastOrNull()?.sequence?.takeIf { items.size > 10 })
+    }
+    @Synchronized fun botScopedBookmarks(sources: List<TelegramSource>, before: Long): SavedResultsPage {
+        require(before > 0)
+        val (scope, args) = botSourceFilter(sources, "data", "chat_id", false)
+        val items = rows("SELECT id,data,sequence,updated_at FROM owner_bookmarks WHERE $scope AND sequence<? ORDER BY sequence DESC LIMIT 11", args + before) {
+            SavedResult(it.getString(1), "SAVED", json.decodeFromString(it.getString(2)), it.getLong(3), it.getLong(4))
+        }
+        return SavedResultsPage(items.take(10), items.take(10).lastOrNull()?.sequence?.takeIf { items.size > 10 })
+    }
     @Synchronized fun configureBot(botId: Long?, allowed: Set<Long>) {
         botPolicyId = botId; botAllowedUsers = allowed.toSet()
         if (botId != null) {
@@ -798,7 +911,12 @@ class Repositories(path: Path) : AutoCloseable {
         require(botId == botPolicyId && userId in botAllowedUsers && chatId == userId)
         update("INSERT INTO bot_outbox(bot_id,event_key,user_id,chat_id,payload) VALUES(?,?,?,?,?) ON CONFLICT(bot_id,event_key,user_id) DO NOTHING", botId, key, userId, chatId, json.encodeToString(payload))
     }
-    @Synchronized fun nextBotDelivery(botId: Long, now: Long): BotOutboxItem? = rows("SELECT o.id,o.user_id,o.chat_id,o.payload,o.attempts FROM bot_outbox o JOIN bot_recipients r ON r.bot_id=o.bot_id AND r.user_id=o.user_id WHERE o.bot_id=? AND o.state='PENDING' AND o.next_attempt_at<=? AND r.active=1 ORDER BY o.id LIMIT 1", listOf(botId, now)) { BotOutboxItem(it.getLong(1), it.getLong(2), it.getLong(3), json.decodeFromString<BotPayload>(it.getString(4)), it.getInt(5)) }.firstOrNull()
+    @Synchronized fun replaceBotUpdateReply(botId: Long, updateId: Long, user: Long, payload: BotPayload) = atomic {
+        require(botActorAllowed(botId,user))
+        if (update("UPDATE bot_outbox SET payload=? WHERE bot_id=? AND user_id=? AND event_key=? AND state='PENDING'",json.encodeToString(payload),botId,user,"update:$updateId") == 0)
+            enqueueBot(botId,"invite-menu:$updateId",user,user,payload)
+    }
+    @Synchronized fun nextBotDelivery(botId: Long, now: Long): BotOutboxItem? = rows("SELECT o.id,o.user_id,o.chat_id,o.payload,o.attempts,o.event_key FROM bot_outbox o JOIN bot_recipients r ON r.bot_id=o.bot_id AND r.user_id=o.user_id WHERE o.bot_id=? AND o.state='PENDING' AND o.next_attempt_at<=? AND r.active=1 AND NOT (?=0 AND (o.event_key LIKE 'match:%' OR o.event_key LIKE 'local-match:%') AND EXISTS(SELECT 1 FROM bot_access a WHERE a.bot_id=o.bot_id AND a.user_id=o.user_id AND a.role='owner')) ORDER BY o.id LIMIT 1", listOf(botId, now, botContentDelivery)) { BotOutboxItem(it.getLong(1), it.getLong(2), it.getLong(3), json.decodeFromString<BotPayload>(it.getString(4)), it.getInt(5),it.getString(6)) }.firstOrNull()
     @Synchronized fun botDeliveryPending(id: Long): Boolean = rows("SELECT 1 FROM bot_outbox WHERE id=? AND state='PENDING'", listOf(id)) { true }.isNotEmpty()
     @Synchronized fun publishPreviewValid(botId: Long, user: Long, request: String, now: Long): Boolean =
         publishAllowed(botId, user) && mcpEnabled() && rows("SELECT 1 FROM bot_publish_request WHERE id=? AND bot_id=? AND user_id=? AND state='PENDING' AND expires_at>?", listOf(request, botId, user, now)) { true }.isNotEmpty()

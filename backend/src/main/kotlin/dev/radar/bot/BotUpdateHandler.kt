@@ -1,12 +1,15 @@
 package dev.radar.bot
 
 import dev.radar.research.*
+import kotlinx.coroutines.CoroutineScope
 
 /** Only explicit operator commands; free-text and publication content are never executable. */
 class BotUpdateHandler(
     private val config: BotConfig, private val repo: Repositories, private val subscriptions: SubscriptionService,
     private val statusText: () -> String, private val now: () -> Long = System::currentTimeMillis,
     private val workspace: BotWorkspaceService? = null,
+    private val menu: BotMenuService? = null,
+    private val workScope: CoroutineScope? = null,
 ) {
     private val inbox = BotInboxService(repo)
     suspend fun handle(update: BotUpdate, botUsername: String): String? {
@@ -26,6 +29,9 @@ class BotUpdateHandler(
                 val allowed = config.allowedUsers + sender
                 config.updateAllowedUsers(allowed)
                 repo.configureBot(botId, allowed)
+                menu?.prepare(botId,sender,"/start",null)?.let { transition ->
+                    menu.apply(botId,sender,transition)?.let { repo.replaceBotUpdateReply(botId,update.id,sender,it) }
+                }
                 return null
             }
         }
@@ -33,6 +39,24 @@ class BotUpdateHandler(
         val rawInput = update.message?.text?.trim()
         val commandTarget = rawInput?.substringBefore(' ')?.substringBefore('\n')?.substringAfter('@', "").orEmpty()
         if (rawInput?.startsWith('/') == true && commandTarget.isNotEmpty() && !commandTarget.equals(botUsername, true)) return ignore()
+        if (menu != null) {
+            if (rawInput?.substringBefore(' ')?.substringBefore('\n')?.substringBefore('@') == "/start")
+                repo.registerBotRecipient(botId, sender, chatInfo.id, now())
+            if (repo.botRegistered(botId, sender)) {
+                val transition = menu.prepare(botId, sender, rawInput, update.callback)
+                if (transition != null) {
+                    var rendered = false
+                    val committed = repo.handleBotUpdate(botId, update.id) {
+                        menu.apply(botId, sender, transition)?.let {
+                            repo.enqueueBot(botId, "update:${update.id}", sender, sender, it)
+                            rendered = true
+                        }
+                    }
+                    if (committed && rendered && workScope != null) menu.schedule(botId, sender, transition, workScope)
+                    return update.callback?.id
+                }
+            }
+        }
         val prepared = if (repo.botRegistered(botId, sender)) workspace?.prepare(botId, sender, rawInput, update.callback) else null
         repo.handleBotUpdate(botId, update.id) {
             val user = update.callback?.userId ?: update.message?.userId ?: return@handleBotUpdate
